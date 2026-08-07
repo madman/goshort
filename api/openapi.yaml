@@ -1,0 +1,246 @@
+openapi: 3.0.3
+info:
+  title: GoShort API
+  description: High-performance URL Shortener Service API with liveness and readiness health probes.
+  version: 1.0.0
+
+paths:
+  /livez:
+    get:
+      summary: Liveness probe
+      description: |
+        Checks if the application process is alive and responsive.
+        Used by Kubernetes liveness probes. Does not query external dependencies.
+      operationId: getLiveness
+      tags:
+        - Health
+      responses:
+        '200':
+          description: Application process is alive and functioning.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LivenessResponse'
+
+  /readyz:
+    get:
+      summary: Readiness probe
+      description: |
+        Checks if the service instance is ready to receive network traffic.
+        Supports graceful degradation: if external dependencies (e.g. MongoDB or Redis) are unavailable,
+        the service still returns HTTP status 200 with status "DEGRADED" to continue serving requests from cache or fallback paths.
+        Returns HTTP status 503 only when the process is unready to accept any traffic (e.g. startup initialization or graceful shutdown draining).
+      operationId: getReadiness
+      tags:
+        - Health
+      responses:
+        '200':
+          description: Service is ready to process traffic (status UP or DEGRADED).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadinessResponse'
+        '503':
+          description: Service is unready to accept traffic (e.g. initializing or shutting down).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadinessResponse'
+
+  /api/v1/urls:
+    post:
+      summary: Create short URL
+      description: |
+        Creates a short URL code for a given target long URL.
+        Validates target URL format and scheme (http/https).
+        Accepts optional expiry timestamp.
+      operationId: createURL
+      tags:
+        - URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateURLRequest'
+      responses:
+        '201':
+          description: Short URL created successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/URLResponse'
+        '400':
+          description: Invalid request body or unsupported URL scheme.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Storage service unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /{code}:
+    get:
+      summary: Redirect to target URL
+      description: |
+        Redirects client to the target URL associated with the short code.
+        Returns HTTP 302 Found with Location header on success.
+        Does not perform synchronous statistics processing in the hot path.
+      operationId: redirectURL
+      tags:
+        - Redirect
+      parameters:
+        - name: code
+          in: path
+          required: true
+          description: Unique Base62 short URL code (e.g. 8 characters)
+          schema:
+            type: string
+            pattern: '^[a-zA-Z0-9]{8}$'
+            example: aZ4m81Qx
+      responses:
+        '302':
+          description: Target URL found. Redirecting client.
+          headers:
+            Location:
+              schema:
+                type: string
+              description: Original target URL to redirect to.
+              example: https://example.com/very/long/path
+            Cache-Control:
+              schema:
+                type: string
+              description: Prevents browser caching to ensure statistics tracking.
+              example: no-store
+        '404':
+          description: Short code not found, expired, or disabled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service unavailable or storage read failed without cached fallback.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  schemas:
+    LivenessResponse:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - UP
+          example: UP
+
+    ReadinessResponse:
+      type: object
+      required:
+        - status
+        - components
+      properties:
+        status:
+          type: string
+          enum:
+            - UP
+            - DEGRADED
+            - DOWN
+          example: UP
+        components:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/ComponentHealth'
+
+    ComponentHealth:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - UP
+            - DEGRADED
+            - DOWN
+          example: UP
+        details:
+          type: string
+          example: Connection pool active
+
+    CreateURLRequest:
+      type: object
+      required:
+        - url
+      properties:
+        url:
+          type: string
+          format: uri
+          example: https://example.com/very/long/path
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+          example: 2026-09-01T12:00:00Z
+
+    URLResponse:
+      type: object
+      required:
+        - code
+        - short_url
+        - target_url
+        - created_at
+      properties:
+        code:
+          type: string
+          example: aZ4m81Qx
+        short_url:
+          type: string
+          example: https://sho.rt/aZ4m81Qx
+        target_url:
+          type: string
+          format: uri
+          example: https://example.com/very/long/path
+        created_at:
+          type: string
+          format: date-time
+          example: 2026-08-06T09:00:00Z
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+          example: 2026-09-01T12:00:00Z
+
+    ErrorResponse:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          $ref: '#/components/schemas/ErrorPayload'
+
+    ErrorPayload:
+      type: object
+      required:
+        - code
+        - message
+        - request_id
+      properties:
+        code:
+          type: string
+          example: INVALID_URL
+        message:
+          type: string
+          example: Target URL is invalid or uses unsupported scheme
+        request_id:
+          type: string
+          example: req-550e8400-e29b-41d4-a716-446655440000
+

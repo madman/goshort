@@ -17,7 +17,9 @@ func TestLoadConfig_Defaults(t *testing.T) {
 	os.Unsetenv("MONGO_MAX_POOL_SIZE")
 	os.Unsetenv("MONGO_MIN_POOL_SIZE")
 	os.Unsetenv("MONGO_CB_MAX_FAILURES")
-	os.Unsetenv("MONGO_CB_RESET_TIMEOUT")
+	os.Unsetenv("LOCAL_CACHE_MAX_ITEMS")
+	os.Unsetenv("LOCAL_CACHE_TTL")
+	os.Unsetenv("NEGATIVE_CACHE_TTL")
 
 	cfg := config.LoadConfig()
 	if cfg.Port != "8080" {
@@ -47,6 +49,15 @@ func TestLoadConfig_Defaults(t *testing.T) {
 	if cfg.MongoCBResetTimeout != 5*time.Second {
 		t.Errorf("expected default CB reset timeout 5s, got %v", cfg.MongoCBResetTimeout)
 	}
+	if cfg.LocalCacheMaxItems != 100000 {
+		t.Errorf("expected default local cache max items 100000, got %d", cfg.LocalCacheMaxItems)
+	}
+	if cfg.LocalCacheTTL != 60*time.Second {
+		t.Errorf("expected default local cache TTL 60s, got %v", cfg.LocalCacheTTL)
+	}
+	if cfg.NegativeCacheTTL != 15*time.Second {
+		t.Errorf("expected default negative cache TTL 15s, got %v", cfg.NegativeCacheTTL)
+	}
 }
 
 func TestLoadConfig_CustomValues(t *testing.T) {
@@ -59,6 +70,9 @@ func TestLoadConfig_CustomValues(t *testing.T) {
 	t.Setenv("MONGO_MIN_POOL_SIZE", "10")
 	t.Setenv("MONGO_CB_MAX_FAILURES", "5")
 	t.Setenv("MONGO_CB_RESET_TIMEOUT", "15s")
+	t.Setenv("LOCAL_CACHE_MAX_ITEMS", "50000")
+	t.Setenv("LOCAL_CACHE_TTL", "30s")
+	t.Setenv("NEGATIVE_CACHE_TTL", "10s")
 
 	cfg := config.LoadConfig()
 	if cfg.Port != "9090" {
@@ -87,5 +101,14 @@ func TestLoadConfig_CustomValues(t *testing.T) {
 	}
 	if cfg.MongoCBResetTimeout != 15*time.Second {
 		t.Errorf("expected custom CB reset timeout 15s, got %v", cfg.MongoCBResetTimeout)
+	}
+	if cfg.LocalCacheMaxItems != 50000 {
+		t.Errorf("expected custom local cache max items 50000, got %d", cfg.LocalCacheMaxItems)
+	}
+	if cfg.LocalCacheTTL != 30*time.Second {
+		t.Errorf("expected custom local cache TTL 30s, got %v", cfg.LocalCacheTTL)
+	}
+	if cfg.NegativeCacheTTL != 10*time.Second {
+		t.Errorf("expected custom negative cache TTL 10s, got %v", cfg.NegativeCacheTTL)
 	}
 }

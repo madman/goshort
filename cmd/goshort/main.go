@@ -8,6 +8,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.uber.org/fx"
 
+	localcache "github.com/madman/goshort/internal/cache/local"
 	"github.com/madman/goshort/internal/config"
 	"github.com/madman/goshort/internal/httpapi"
 	urlservice "github.com/madman/goshort/internal/service/url"
@@ -29,6 +30,7 @@ func main() {
 	app := fx.New(
 		fx.Provide(NewLogger),
 		config.Module,
+		localcache.Module,
 		mongodb.Module,
 		urlservice.Module,
 		httpapi.Module,

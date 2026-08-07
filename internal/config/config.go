@@ -29,6 +29,12 @@ type Config struct {
 	MongoCBMaxFailures uint32
 	// MongoCBResetTimeout specifies the duration to wait before attempting recovery (Half-Open state).
 	MongoCBResetTimeout time.Duration
+	// LocalCacheMaxItems specifies the maximum number of items held in the local in-memory cache.
+	LocalCacheMaxItems int
+	// LocalCacheTTL specifies the default Time-To-Live duration for positive cache entries in local cache.
+	LocalCacheTTL time.Duration
+	// NegativeCacheTTL specifies the Time-To-Live duration for non-existent code entries (negative cache).
+	NegativeCacheTTL time.Duration
 }
 
 // LoadConfig loads configuration settings from environment variables.
@@ -98,6 +104,29 @@ func LoadConfig() *Config {
 		}
 	}
 
+	localCacheMaxItems := 100000
+	if maxItemsStr := os.Getenv("LOCAL_CACHE_MAX_ITEMS"); maxItemsStr != "" {
+		if parsed, err := parseUint64(maxItemsStr); err == nil && parsed > 0 {
+			localCacheMaxItems = int(parsed)
+		}
+	}
+
+	localCacheTTLStr := os.Getenv("LOCAL_CACHE_TTL")
+	localCacheTTL := 60 * time.Second
+	if localCacheTTLStr != "" {
+		if parsed, err := time.ParseDuration(localCacheTTLStr); err == nil && parsed > 0 {
+			localCacheTTL = parsed
+		}
+	}
+
+	negativeCacheTTLStr := os.Getenv("NEGATIVE_CACHE_TTL")
+	negativeCacheTTL := 15 * time.Second
+	if negativeCacheTTLStr != "" {
+		if parsed, err := time.ParseDuration(negativeCacheTTLStr); err == nil && parsed > 0 {
+			negativeCacheTTL = parsed
+		}
+	}
+
 	return &Config{
 		Port:                        port,
 		BaseURL:                     baseURL,
@@ -109,6 +138,9 @@ func LoadConfig() *Config {
 		MongoMinPoolSize:            minPoolSize,
 		MongoCBMaxFailures:          cbMaxFailures,
 		MongoCBResetTimeout:         cbResetTimeout,
+		LocalCacheMaxItems:          localCacheMaxItems,
+		LocalCacheTTL:               localCacheTTL,
+		NegativeCacheTTL:            negativeCacheTTL,
 	}
 }
 

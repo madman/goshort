@@ -2,6 +2,7 @@ package urlservice
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -9,7 +10,10 @@ import (
 	"time"
 
 	"go.uber.org/fx"
+	"golang.org/x/sync/singleflight"
 
+	localcache "github.com/madman/goshort/internal/cache/local"
+	"github.com/madman/goshort/internal/config"
 	domainurl "github.com/madman/goshort/internal/domain/url"
 	"github.com/madman/goshort/internal/shortcode"
 )
@@ -24,16 +28,21 @@ type Service interface {
 
 // URLService implements Service.
 type URLService struct {
-	repo      domainurl.Repository
-	generator shortcode.Generator
-	logger    *slog.Logger
+	repo        domainurl.Repository
+	generator   shortcode.Generator
+	cache       localcache.Cache
+	cfg         *config.Config
+	logger      *slog.Logger
+	singleGroup singleflight.Group
 }
 
 // NewService creates a new URLService instance.
-func NewService(repo domainurl.Repository, logger *slog.Logger) Service {
+func NewService(repo domainurl.Repository, cache localcache.Cache, cfg *config.Config, logger *slog.Logger) Service {
 	return &URLService{
 		repo:      repo,
 		generator: shortcode.NewRandomGenerator(shortcode.DefaultLength),
+		cache:     cache,
+		cfg:       cfg,
 		logger:    logger,
 	}
 }
@@ -73,10 +82,23 @@ func (s *URLService) CreateURL(ctx context.Context, targetURL string, expiresAt 
 				slog.String("target_url", targetURL),
 				slog.Int("attempt", attempt),
 			)
+
+			// Prime local cache on creation
+			ttl := s.cfg.LocalCacheTTL
+			if expiresAt != nil {
+				remaining := expiresAt.Sub(now)
+				if remaining < ttl {
+					ttl = remaining
+				}
+			}
+			if ttl > 0 {
+				s.cache.Set(code, createdURL, nil, ttl)
+			}
+
 			return createdURL, nil
 		}
 
-		if err == domainurl.ErrCodeCollision {
+		if errors.Is(err, domainurl.ErrCodeCollision) {
 			s.logger.WarnContext(ctx, "short code collision detected, retrying",
 				slog.String("code", code),
 				slog.Int("attempt", attempt),
@@ -92,13 +114,53 @@ func (s *URLService) CreateURL(ctx context.Context, targetURL string, expiresAt 
 	return nil, fmt.Errorf("%w: max retries reached (%v)", domainurl.ErrCodeCollision, lastErr)
 }
 
-// GetURL retrieves a shortened URL by its short code, verifying existence, status, and expiry.
+// GetURL retrieves a shortened URL by its short code, checking local cache first.
 func (s *URLService) GetURL(ctx context.Context, code string) (*domainurl.URL, error) {
-	u, err := s.repo.GetByCode(ctx, code)
+	if cachedURL, cachedErr, hit := s.cache.Get(code); hit {
+		if cachedErr != nil {
+			s.logger.DebugContext(ctx, "local cache negative hit", slog.String("code", code), slog.Any("error", cachedErr))
+			return nil, cachedErr
+		}
+
+		s.logger.DebugContext(ctx, "local cache positive hit", slog.String("code", code), slog.String("target_url", cachedURL.TargetURL))
+		return s.verifyURLStatus(ctx, code, cachedURL)
+	}
+
+	// Cache miss: use singleflight to coalesce concurrent database queries for the same short code.
+	v, err, _ := s.singleGroup.Do(code, func() (interface{}, error) {
+		u, repoErr := s.repo.GetByCode(ctx, code)
+		if repoErr != nil {
+			if errors.Is(repoErr, domainurl.ErrURLNotFound) {
+				s.cache.Set(code, nil, domainurl.ErrURLNotFound, s.cfg.NegativeCacheTTL)
+			}
+			return nil, repoErr
+		}
+
+		now := time.Now().UTC()
+		ttl := s.cfg.LocalCacheTTL
+		if u.ExpiresAt != nil {
+			remaining := u.ExpiresAt.Sub(now)
+			if remaining < ttl {
+				ttl = remaining
+			}
+		}
+
+		if ttl > 0 {
+			s.cache.Set(code, u, nil, ttl)
+		}
+
+		return u, nil
+	})
+
 	if err != nil {
 		return nil, err
 	}
 
+	u := v.(*domainurl.URL)
+	return s.verifyURLStatus(ctx, code, u)
+}
+
+func (s *URLService) verifyURLStatus(ctx context.Context, code string, u *domainurl.URL) (*domainurl.URL, error) {
 	if u.Status == domainurl.StatusDisabled || u.Status == domainurl.StatusBlocked {
 		s.logger.DebugContext(ctx, "url is disabled or blocked", slog.String("code", code), slog.String("status", string(u.Status)))
 		return nil, domainurl.ErrURLBlocked

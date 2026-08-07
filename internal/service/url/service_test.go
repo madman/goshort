@@ -6,13 +6,15 @@ import (
 	"io"
 	"log/slog"
 	"testing"
+	"time"
 
 	domainurl "github.com/madman/goshort/internal/domain/url"
 	urlservice "github.com/madman/goshort/internal/service/url"
 )
 
 type mockRepo struct {
-	saveFunc func(ctx context.Context, u *domainurl.URL) error
+	saveFunc      func(ctx context.Context, u *domainurl.URL) error
+	getByCodeFunc func(ctx context.Context, code string) (*domainurl.URL, error)
 }
 
 func (m *mockRepo) Save(ctx context.Context, u *domainurl.URL) error {
@@ -23,6 +25,9 @@ func (m *mockRepo) Save(ctx context.Context, u *domainurl.URL) error {
 }
 
 func (m *mockRepo) GetByCode(ctx context.Context, code string) (*domainurl.URL, error) {
+	if m.getByCodeFunc != nil {
+		return m.getByCodeFunc(ctx, code)
+	}
 	return nil, domainurl.ErrURLNotFound
 }
 
@@ -123,5 +128,99 @@ func TestURLService_CreateURL_MaxCollisionsExceeded(t *testing.T) {
 
 	if !errors.Is(err, domainurl.ErrCodeCollision) {
 		t.Errorf("expected ErrCodeCollision, got %v", err)
+	}
+}
+
+func TestURLService_GetURL_Success(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	repo := &mockRepo{
+		getByCodeFunc: func(ctx context.Context, code string) (*domainurl.URL, error) {
+			return &domainurl.URL{
+				Code:      code,
+				TargetURL: "https://example.com/target",
+				Status:    domainurl.StatusActive,
+				CreatedAt: time.Now().UTC(),
+			}, nil
+		},
+	}
+
+	svc := urlservice.NewService(repo, logger)
+	u, err := svc.GetURL(context.Background(), "aZ4m81Qx")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if u.TargetURL != "https://example.com/target" {
+		t.Errorf("expected target URL https://example.com/target, got %s", u.TargetURL)
+	}
+}
+
+func TestURLService_GetURL_NotFound(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	repo := &mockRepo{
+		getByCodeFunc: func(ctx context.Context, code string) (*domainurl.URL, error) {
+			return nil, domainurl.ErrURLNotFound
+		},
+	}
+
+	svc := urlservice.NewService(repo, logger)
+	_, err := svc.GetURL(context.Background(), "notexist")
+	if !errors.Is(err, domainurl.ErrURLNotFound) {
+		t.Errorf("expected ErrURLNotFound, got %v", err)
+	}
+}
+
+func TestURLService_GetURL_Expired(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	past := time.Now().UTC().Add(-10 * time.Minute)
+
+	repo := &mockRepo{
+		getByCodeFunc: func(ctx context.Context, code string) (*domainurl.URL, error) {
+			return &domainurl.URL{
+				Code:      code,
+				TargetURL: "https://example.com/expired",
+				Status:    domainurl.StatusActive,
+				ExpiresAt: &past,
+			}, nil
+		},
+	}
+
+	svc := urlservice.NewService(repo, logger)
+	_, err := svc.GetURL(context.Background(), "expired1")
+	if !errors.Is(err, domainurl.ErrURLExpired) {
+		t.Errorf("expected ErrURLExpired, got %v", err)
+	}
+}
+
+func TestURLService_GetURL_Blocked(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	repo := &mockRepo{
+		getByCodeFunc: func(ctx context.Context, code string) (*domainurl.URL, error) {
+			return &domainurl.URL{
+				Code:      code,
+				TargetURL: "https://example.com/blocked",
+				Status:    domainurl.StatusBlocked,
+			}, nil
+		},
+	}
+
+	svc := urlservice.NewService(repo, logger)
+	_, err := svc.GetURL(context.Background(), "blocked1")
+	if !errors.Is(err, domainurl.ErrURLBlocked) {
+		t.Errorf("expected ErrURLBlocked, got %v", err)
+	}
+}
+
+func TestURLService_GetURL_DatabaseUnavailable(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	repo := &mockRepo{
+		getByCodeFunc: func(ctx context.Context, code string) (*domainurl.URL, error) {
+			return nil, domainurl.ErrDatabaseUnavailable
+		},
+	}
+
+	svc := urlservice.NewService(repo, logger)
+	_, err := svc.GetURL(context.Background(), "dbdown11")
+	if !errors.Is(err, domainurl.ErrDatabaseUnavailable) {
+		t.Errorf("expected ErrDatabaseUnavailable, got %v", err)
 	}
 }

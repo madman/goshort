@@ -117,8 +117,55 @@ func (h *ServerHandler) CreateURL(ctx context.Context, req *api.CreateURLRequest
 func (h *ServerHandler) RedirectURL(ctx context.Context, params api.RedirectURLParams) (api.RedirectURLRes, error) {
 	h.logger.DebugContext(ctx, "redirect URL requested", slog.String("code", params.Code))
 
+	u, err := h.service.GetURL(ctx, params.Code)
+	if err != nil {
+		if errors.Is(err, domainurl.ErrURLNotFound) {
+			return &api.RedirectURLNotFound{
+				Error: api.ErrorPayload{
+					Code:    "NOT_FOUND",
+					Message: "short URL not found",
+				},
+			}, nil
+		}
+
+		if errors.Is(err, domainurl.ErrURLExpired) {
+			return &api.RedirectURLNotFound{
+				Error: api.ErrorPayload{
+					Code:    "EXPIRED",
+					Message: "short URL has expired",
+				},
+			}, nil
+		}
+
+		if errors.Is(err, domainurl.ErrURLBlocked) {
+			return &api.RedirectURLNotFound{
+				Error: api.ErrorPayload{
+					Code:    "BLOCKED",
+					Message: "short URL is disabled or blocked",
+				},
+			}, nil
+		}
+
+		if errors.Is(err, domainurl.ErrDatabaseUnavailable) {
+			return &api.RedirectURLServiceUnavailable{
+				Error: api.ErrorPayload{
+					Code:    "SERVICE_UNAVAILABLE",
+					Message: "database service unavailable",
+				},
+			}, nil
+		}
+
+		h.logger.ErrorContext(ctx, "unexpected error in RedirectURL", slog.String("code", params.Code), slog.Any("error", err))
+		return &api.RedirectURLServiceUnavailable{
+			Error: api.ErrorPayload{
+				Code:    "INTERNAL_ERROR",
+				Message: "an internal error occurred",
+			},
+		}, nil
+	}
+
 	return &api.RedirectURLFound{
-		Location:     api.NewOptString("https://example.com"),
+		Location:     api.NewOptString(u.TargetURL),
 		CacheControl: api.NewOptString("no-store"),
 	}, nil
 }

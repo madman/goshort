@@ -19,6 +19,7 @@ const maxCollisionRetries = 5
 // Service defines the business logic operations for URL shortening.
 type Service interface {
 	CreateURL(ctx context.Context, targetURL string, expiresAt *time.Time) (*domainurl.URL, error)
+	GetURL(ctx context.Context, code string) (*domainurl.URL, error)
 }
 
 // URLService implements Service.
@@ -89,6 +90,28 @@ func (s *URLService) CreateURL(ctx context.Context, targetURL string, expiresAt 
 
 	s.logger.ErrorContext(ctx, "max collision retries reached", slog.Int("max_retries", maxCollisionRetries))
 	return nil, fmt.Errorf("%w: max retries reached (%v)", domainurl.ErrCodeCollision, lastErr)
+}
+
+// GetURL retrieves a shortened URL by its short code, verifying existence, status, and expiry.
+func (s *URLService) GetURL(ctx context.Context, code string) (*domainurl.URL, error) {
+	u, err := s.repo.GetByCode(ctx, code)
+	if err != nil {
+		return nil, err
+	}
+
+	if u.Status == domainurl.StatusDisabled || u.Status == domainurl.StatusBlocked {
+		s.logger.DebugContext(ctx, "url is disabled or blocked", slog.String("code", code), slog.String("status", string(u.Status)))
+		return nil, domainurl.ErrURLBlocked
+	}
+
+	now := time.Now().UTC()
+	if u.IsExpired(now) || u.Status == domainurl.StatusExpired {
+		s.logger.DebugContext(ctx, "url has expired", slog.String("code", code))
+		return nil, domainurl.ErrURLExpired
+	}
+
+	s.logger.DebugContext(ctx, "url retrieved successfully", slog.String("code", code), slog.String("target_url", u.TargetURL))
+	return u, nil
 }
 
 func validateURL(targetURL string) error {

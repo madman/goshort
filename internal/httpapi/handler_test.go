@@ -16,6 +16,7 @@ import (
 
 type mockService struct {
 	createURLFunc func(ctx context.Context, targetURL string, expiresAt *time.Time) (*domainurl.URL, error)
+	getURLFunc    func(ctx context.Context, code string) (*domainurl.URL, error)
 }
 
 func (m *mockService) CreateURL(ctx context.Context, targetURL string, expiresAt *time.Time) (*domainurl.URL, error) {
@@ -28,6 +29,18 @@ func (m *mockService) CreateURL(ctx context.Context, targetURL string, expiresAt
 		Status:    domainurl.StatusActive,
 		CreatedAt: time.Now().UTC(),
 		ExpiresAt: expiresAt,
+	}, nil
+}
+
+func (m *mockService) GetURL(ctx context.Context, code string) (*domainurl.URL, error) {
+	if m.getURLFunc != nil {
+		return m.getURLFunc(ctx, code)
+	}
+	return &domainurl.URL{
+		Code:      code,
+		TargetURL: "https://example.com/target",
+		Status:    domainurl.StatusActive,
+		CreatedAt: time.Now().UTC(),
 	}, nil
 }
 
@@ -158,16 +171,21 @@ func TestServerHandler_CreateURL_DatabaseUnavailable(t *testing.T) {
 	}
 }
 
-func TestServerHandler_RedirectURL(t *testing.T) {
+func TestServerHandler_RedirectURL_Success(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	cfg := &config.Config{BaseURL: "http://localhost:8080"}
-	svc := &mockService{}
+	svc := &mockService{
+		getURLFunc: func(ctx context.Context, code string) (*domainurl.URL, error) {
+			return &domainurl.URL{
+				Code:      code,
+				TargetURL: "https://example.com/dest",
+				Status:    domainurl.StatusActive,
+			}, nil
+		},
+	}
 	handler := httpapi.NewServerHandler(svc, cfg, logger)
 
-	params := api.RedirectURLParams{
-		Code: "aZ4m81Qx",
-	}
-
+	params := api.RedirectURLParams{Code: "aZ4m81Qx"}
 	resp, err := handler.RedirectURL(context.Background(), params)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -179,7 +197,111 @@ func TestServerHandler_RedirectURL(t *testing.T) {
 	}
 
 	loc, ok := foundResp.Location.Get()
-	if !ok || loc == "" {
-		t.Errorf("expected location header set")
+	if !ok || loc != "https://example.com/dest" {
+		t.Errorf("expected location header https://example.com/dest, got %s", loc)
+	}
+	cc, ok := foundResp.CacheControl.Get()
+	if !ok || cc != "no-store" {
+		t.Errorf("expected Cache-Control no-store, got %s", cc)
+	}
+}
+
+func TestServerHandler_RedirectURL_NotFound(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg := &config.Config{BaseURL: "http://localhost:8080"}
+	svc := &mockService{
+		getURLFunc: func(ctx context.Context, code string) (*domainurl.URL, error) {
+			return nil, domainurl.ErrURLNotFound
+		},
+	}
+	handler := httpapi.NewServerHandler(svc, cfg, logger)
+
+	params := api.RedirectURLParams{Code: "aZ4m81Qx"}
+	resp, err := handler.RedirectURL(context.Background(), params)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	notFoundResp, ok := resp.(*api.RedirectURLNotFound)
+	if !ok {
+		t.Fatalf("expected *api.RedirectURLNotFound, got %T", resp)
+	}
+	if notFoundResp.Error.Code != "NOT_FOUND" {
+		t.Errorf("expected error code NOT_FOUND, got %s", notFoundResp.Error.Code)
+	}
+}
+
+func TestServerHandler_RedirectURL_Expired(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg := &config.Config{BaseURL: "http://localhost:8080"}
+	svc := &mockService{
+		getURLFunc: func(ctx context.Context, code string) (*domainurl.URL, error) {
+			return nil, domainurl.ErrURLExpired
+		},
+	}
+	handler := httpapi.NewServerHandler(svc, cfg, logger)
+
+	params := api.RedirectURLParams{Code: "aZ4m81Qx"}
+	resp, err := handler.RedirectURL(context.Background(), params)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	notFoundResp, ok := resp.(*api.RedirectURLNotFound)
+	if !ok {
+		t.Fatalf("expected *api.RedirectURLNotFound, got %T", resp)
+	}
+	if notFoundResp.Error.Code != "EXPIRED" {
+		t.Errorf("expected error code EXPIRED, got %s", notFoundResp.Error.Code)
+	}
+}
+
+func TestServerHandler_RedirectURL_Blocked(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg := &config.Config{BaseURL: "http://localhost:8080"}
+	svc := &mockService{
+		getURLFunc: func(ctx context.Context, code string) (*domainurl.URL, error) {
+			return nil, domainurl.ErrURLBlocked
+		},
+	}
+	handler := httpapi.NewServerHandler(svc, cfg, logger)
+
+	params := api.RedirectURLParams{Code: "aZ4m81Qx"}
+	resp, err := handler.RedirectURL(context.Background(), params)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	notFoundResp, ok := resp.(*api.RedirectURLNotFound)
+	if !ok {
+		t.Fatalf("expected *api.RedirectURLNotFound, got %T", resp)
+	}
+	if notFoundResp.Error.Code != "BLOCKED" {
+		t.Errorf("expected error code BLOCKED, got %s", notFoundResp.Error.Code)
+	}
+}
+
+func TestServerHandler_RedirectURL_DatabaseUnavailable(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg := &config.Config{BaseURL: "http://localhost:8080"}
+	svc := &mockService{
+		getURLFunc: func(ctx context.Context, code string) (*domainurl.URL, error) {
+			return nil, domainurl.ErrDatabaseUnavailable
+		},
+	}
+	handler := httpapi.NewServerHandler(svc, cfg, logger)
+
+	params := api.RedirectURLParams{Code: "aZ4m81Qx"}
+	resp, err := handler.RedirectURL(context.Background(), params)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	unavailResp, ok := resp.(*api.RedirectURLServiceUnavailable)
+	if !ok {
+		t.Fatalf("expected *api.RedirectURLServiceUnavailable, got %T", resp)
+	}
+	if unavailResp.Error.Code != "SERVICE_UNAVAILABLE" {
+		t.Errorf("expected error code SERVICE_UNAVAILABLE, got %s", unavailResp.Error.Code)
 	}
 }

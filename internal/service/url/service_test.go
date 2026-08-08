@@ -72,7 +72,13 @@ func newTestService(t *testing.T, repo domainurl.Repository) (urlservice.Service
 	rCache := rediscache.NewCache(client, cb, cfg, logger)
 	lCache := localcache.NewCache(cfg)
 
-	svc := urlservice.NewService(repo, lCache, rCache, cfg, logger)
+	svc := urlservice.NewService(urlservice.ServiceParams{
+		Repo:       repo,
+		LocalCache: lCache,
+		RedisCache: rCache,
+		Cfg:        cfg,
+		Logger:     logger,
+	})
 	return svc, lCache, rCache, mr
 }
 

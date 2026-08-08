@@ -9,60 +9,73 @@ import (
 	"net/http"
 	"time"
 
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/fx"
 
 	"github.com/madman/goshort/internal/config"
 	api "github.com/madman/goshort/internal/httpapi/gen"
 )
 
+// ServerParams specifies the dependencies for constructing the HTTP server.
+type ServerParams struct {
+	fx.In
+
+	Lc      fx.Lifecycle
+	Cfg     *config.Config
+	Handler api.Handler
+	Logger  *slog.Logger
+	Tp      trace.TracerProvider
+	Mp      metric.MeterProvider
+}
+
 // NewHTTPServer constructs and registers the net/http.Server lifecycle hooks with fx.Lifecycle.
-func NewHTTPServer(
-	lc fx.Lifecycle,
-	cfg *config.Config,
-	handler api.Handler,
-	logger *slog.Logger,
-) (*http.Server, error) {
-	ogenServer, err := api.NewServer(handler)
+func NewHTTPServer(params ServerParams) (*http.Server, error) {
+	ogenServer, err := api.NewServer(
+		params.Handler,
+		api.WithTracerProvider(params.Tp),
+		api.WithMeterProvider(params.Mp),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create ogen server: %w", err)
 	}
 
-	addr := net.JoinHostPort("", cfg.Port)
+	addr := net.JoinHostPort("", params.Cfg.Port)
 	srv := &http.Server{
 		Addr:         addr,
-		Handler:      Recovery(logger)(ogenServer),
+		Handler:      Recovery(params.Logger)(ogenServer),
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 10 * time.Second,
 		IdleTimeout:  60 * time.Second,
 	}
 
-	lc.Append(fx.Hook{
+	params.Lc.Append(fx.Hook{
 		OnStart: func(ctx context.Context) error {
 			ln, err := net.Listen("tcp", srv.Addr)
 			if err != nil {
 				return fmt.Errorf("failed to listen on %s: %w", srv.Addr, err)
 			}
 
-			logger.Info("HTTP server starting", slog.String("port", cfg.Port), slog.String("addr", srv.Addr))
+			params.Logger.Info("HTTP server starting", slog.String("port", params.Cfg.Port), slog.String("addr", srv.Addr))
 
 			go func() {
 				if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-					logger.Error("HTTP server error", slog.String("error", err.Error()))
+					params.Logger.Error("HTTP server error", slog.String("error", err.Error()))
 				}
 			}()
 
 			return nil
 		},
 		OnStop: func(ctx context.Context) error {
-			logger.Info("HTTP server shutting down gracefully")
+			params.Logger.Info("HTTP server shutting down gracefully")
 			shutdownCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 
 			if err := srv.Shutdown(shutdownCtx); err != nil {
-				logger.Error("HTTP server shutdown error", slog.String("error", err.Error()))
+				params.Logger.Error("HTTP server shutdown error", slog.String("error", err.Error()))
 				return err
 			}
-			logger.Info("HTTP server stopped cleanly")
+			params.Logger.Info("HTTP server stopped cleanly")
 			return nil
 		},
 	})

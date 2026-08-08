@@ -9,6 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/fx"
 	"golang.org/x/sync/singleflight"
 
@@ -29,31 +33,80 @@ type Service interface {
 
 // URLService implements Service.
 type URLService struct {
-	repo        domainurl.Repository
-	generator   shortcode.Generator
-	localCache  localcache.Cache
-	redisCache  rediscache.Cache
-	cfg         *config.Config
-	logger      *slog.Logger
-	singleGroup singleflight.Group
+	repo             domainurl.Repository
+	generator        shortcode.Generator
+	localCache       localcache.Cache
+	redisCache       rediscache.Cache
+	cfg              *config.Config
+	logger           *slog.Logger
+	tracer           trace.Tracer
+	createdCounter   metric.Int64Counter
+	retrievedCounter metric.Int64Counter
+	cacheHitCounter  metric.Int64Counter
+	cacheMissCounter metric.Int64Counter
+	collisionCounter metric.Int64Counter
+	singleGroup      singleflight.Group
+}
+
+// ServiceParams specifies dependencies required to construct the URL service.
+type ServiceParams struct {
+	fx.In
+
+	Repo       domainurl.Repository
+	LocalCache localcache.Cache
+	RedisCache rediscache.Cache
+	Cfg        *config.Config
+	Logger     *slog.Logger
+	Tp         trace.TracerProvider `optional:"true"`
+	Mp         metric.MeterProvider `optional:"true"`
 }
 
 // NewService creates a new URLService instance.
-func NewService(repo domainurl.Repository, localCache localcache.Cache, redisCache rediscache.Cache, cfg *config.Config, logger *slog.Logger) Service {
+func NewService(params ServiceParams) Service {
+	var tracer trace.Tracer
+	if params.Tp != nil {
+		tracer = params.Tp.Tracer("github.com/madman/goshort/internal/service/url")
+	} else {
+		tracer = otel.GetTracerProvider().Tracer("github.com/madman/goshort/internal/service/url")
+	}
+
+	var meter metric.Meter
+	if params.Mp != nil {
+		meter = params.Mp.Meter("github.com/madman/goshort/internal/service/url")
+	} else {
+		meter = otel.GetMeterProvider().Meter("github.com/madman/goshort/internal/service/url")
+	}
+
+	createdCounter, _ := meter.Int64Counter("goshort.urls.created.total")
+	retrievedCounter, _ := meter.Int64Counter("goshort.urls.retrieved.total")
+	cacheHitCounter, _ := meter.Int64Counter("goshort.cache.hits.total")
+	cacheMissCounter, _ := meter.Int64Counter("goshort.cache.misses.total")
+	collisionCounter, _ := meter.Int64Counter("goshort.shortcode.collisions.total")
+
 	return &URLService{
-		repo:       repo,
-		generator:  shortcode.NewRandomGenerator(shortcode.DefaultLength),
-		localCache: localCache,
-		redisCache: redisCache,
-		cfg:        cfg,
-		logger:     logger,
+		repo:             params.Repo,
+		generator:        shortcode.NewRandomGenerator(shortcode.DefaultLength),
+		localCache:       params.LocalCache,
+		redisCache:       params.RedisCache,
+		cfg:              params.Cfg,
+		logger:           params.Logger,
+		tracer:           tracer,
+		createdCounter:   createdCounter,
+		retrievedCounter: retrievedCounter,
+		cacheHitCounter:  cacheHitCounter,
+		cacheMissCounter: cacheMissCounter,
+		collisionCounter: collisionCounter,
 	}
 }
 
 // CreateURL validates target URL, generates short code with collision handling, and persists to storage.
 func (s *URLService) CreateURL(ctx context.Context, targetURL string, expiresAt *time.Time) (*domainurl.URL, error) {
+	ctx, span := s.tracer.Start(ctx, "URLService.CreateURL")
+	defer span.End()
+
 	if err := validateURL(targetURL); err != nil {
 		s.logger.DebugContext(ctx, "url validation failed", slog.String("url", targetURL), slog.Any("error", err))
+		span.RecordError(err)
 		return nil, fmt.Errorf("%w: %v", domainurl.ErrInvalidURL, err)
 	}
 
@@ -65,6 +118,7 @@ func (s *URLService) CreateURL(ctx context.Context, targetURL string, expiresAt 
 	for attempt := 1; attempt <= maxCollisionRetries; attempt++ {
 		code, err := s.generator.Generate()
 		if err != nil {
+			span.RecordError(err)
 			return nil, fmt.Errorf("failed to generate code: %w", err)
 		}
 
@@ -85,6 +139,9 @@ func (s *URLService) CreateURL(ctx context.Context, targetURL string, expiresAt 
 				slog.String("target_url", targetURL),
 				slog.Int("attempt", attempt),
 			)
+			if s.createdCounter != nil {
+				s.createdCounter.Add(ctx, 1)
+			}
 
 			// Prime Redis shared cache (L2) and local cache (L1) on creation
 			redisTTL := s.cfg.RedisCacheTTL
@@ -115,21 +172,33 @@ func (s *URLService) CreateURL(ctx context.Context, targetURL string, expiresAt 
 				slog.String("code", code),
 				slog.Int("attempt", attempt),
 			)
+			if s.collisionCounter != nil {
+				s.collisionCounter.Add(ctx, 1)
+			}
 			lastErr = err
 			continue
 		}
 
+		span.RecordError(err)
 		return nil, err
 	}
 
 	s.logger.ErrorContext(ctx, "max collision retries reached", slog.Int("max_retries", maxCollisionRetries))
-	return nil, fmt.Errorf("%w: max retries reached (%v)", domainurl.ErrCodeCollision, lastErr)
+	err := fmt.Errorf("%w: max retries reached (%v)", domainurl.ErrCodeCollision, lastErr)
+	span.RecordError(err)
+	return nil, err
 }
 
 // GetURL retrieves a shortened URL by its short code, checking local cache (L1) and Redis cache (L2) first.
 func (s *URLService) GetURL(ctx context.Context, code string) (*domainurl.URL, error) {
+	ctx, span := s.tracer.Start(ctx, "URLService.GetURL")
+	defer span.End()
+
 	// L1 Local Cache check
 	if cachedURL, cachedErr, hit := s.localCache.Get(code); hit {
+		if s.cacheHitCounter != nil {
+			s.cacheHitCounter.Add(ctx, 1, metric.WithAttributes(attribute.String("cache_level", "L1")))
+		}
 		if cachedErr != nil {
 			s.logger.DebugContext(ctx, "local cache negative hit", slog.String("code", code), slog.Any("error", cachedErr))
 			return nil, cachedErr
@@ -141,6 +210,9 @@ func (s *URLService) GetURL(ctx context.Context, code string) (*domainurl.URL, e
 
 	// L2 Redis Shared Cache check
 	if sharedURL, sharedErr, hit := s.redisCache.Get(ctx, code); hit {
+		if s.cacheHitCounter != nil {
+			s.cacheHitCounter.Add(ctx, 1, metric.WithAttributes(attribute.String("cache_level", "L2")))
+		}
 		if sharedErr != nil {
 			s.logger.DebugContext(ctx, "redis cache negative hit", slog.String("code", code), slog.Any("error", sharedErr))
 			s.localCache.Set(code, nil, sharedErr, s.cfg.NegativeCacheTTL)
@@ -163,6 +235,10 @@ func (s *URLService) GetURL(ctx context.Context, code string) (*domainurl.URL, e
 		}
 
 		return s.verifyURLStatus(ctx, code, sharedURL)
+	}
+
+	if s.cacheMissCounter != nil {
+		s.cacheMissCounter.Add(ctx, 1)
 	}
 
 	// Cache miss: use singleflight to coalesce concurrent database queries for the same short code.
@@ -201,11 +277,16 @@ func (s *URLService) GetURL(ctx context.Context, code string) (*domainurl.URL, e
 	})
 
 	if err != nil {
+		span.RecordError(err)
 		return nil, err
 	}
 
 	u := v.(*domainurl.URL)
-	return s.verifyURLStatus(ctx, code, u)
+	resURL, resErr := s.verifyURLStatus(ctx, code, u)
+	if resErr == nil && s.retrievedCounter != nil {
+		s.retrievedCounter.Add(ctx, 1)
+	}
+	return resURL, resErr
 }
 
 func (s *URLService) verifyURLStatus(ctx context.Context, code string, u *domainurl.URL) (*domainurl.URL, error) {

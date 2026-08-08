@@ -6,6 +6,8 @@ import (
 	"os"
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/fx"
 
 	localcache "github.com/madman/goshort/internal/cache/local"
@@ -14,6 +16,7 @@ import (
 	"github.com/madman/goshort/internal/httpapi"
 	urlservice "github.com/madman/goshort/internal/service/url"
 	"github.com/madman/goshort/internal/storage/mongodb"
+	"github.com/madman/goshort/internal/telemetry"
 )
 
 // NewLogger constructs structured logger using log/slog.
@@ -27,17 +30,30 @@ func NewLogger() *slog.Logger {
 	return slog.New(handler)
 }
 
+// MainParams specifies dependencies required by the application lifecycle invocation.
+type MainParams struct {
+	fx.In
+
+	Srv    *http.Server
+	DB     *mongo.Database
+	RCache rediscache.Cache
+	Tp     trace.TracerProvider
+	Mp     metric.MeterProvider
+}
+
 func main() {
 	app := fx.New(
 		fx.Provide(NewLogger),
 		config.Module,
+		telemetry.Module,
 		localcache.Module,
 		rediscache.Module,
 		mongodb.Module,
 		urlservice.Module,
 		httpapi.Module,
-		fx.Invoke(func(srv *http.Server, db *mongo.Database, rCache rediscache.Cache) {
-			// Invoking srv, db, and rCache guarantees that HTTPServer, MongoDB, and Redis client lifecycle hooks are registered and initialized.
+		fx.Invoke(func(params MainParams) {
+			// Invoking Srv, DB, RCache, Tp, and Mp guarantees that HTTPServer, MongoDB, Redis, and Telemetry lifecycle hooks are registered and initialized.
+			_ = params
 		}),
 	)
 

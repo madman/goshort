@@ -29,6 +29,8 @@
   - Support **Graceful Shutdown** via `uber.fx` lifecycle hooks.
 - **Domain Errors & API Consistency**:
   - Define structured domain errors and map them to HTTP status codes with a consistent JSON error format (`{"error": {"code": "...", "message": "...", "request_id": "..."}}`).
+- **Clean Constructors & Parameter Structs (`fx.In`)**:
+  - Avoid functions, constructors, and lifecycle functions with 5 or more parameters. When a function or constructor requires 5 or more parameters or dependencies, encapsulate them into a parameter struct using `uber.fx`'s `fx.In` (e.g. `type ServiceParams struct { fx.In ... }`).
 - **Structured Logging**:
   - Use `log/slog` for structured logging with fields like `timestamp`, `level`, `service`, `request_id`, `operation`, `duration`, and `error`. Avoid logging sensitive parameters or excessive PII.
 

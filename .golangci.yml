@@ -1,0 +1,12 @@
+version: "2"
+
+linters:
+  enable:
+    - revive
+    - govet
+    - ineffassign
+
+linters-settings:
+  revive:
+    ignore-generated-header: true
+    severity: warning

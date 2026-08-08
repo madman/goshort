@@ -131,6 +131,14 @@ If appropriate, also run:
 
     go mod verify
 
+## 7. Constructor Parameter Count & `fx.In` Check
+
+Verify that no functions, constructors, or lifecycle invocation functions take 5 or more positional arguments. Functions requiring 5 or more dependencies MUST be refactored to use an `fx.In` parameter struct (e.g., `type ServiceParams struct { fx.In ... }`).
+
+If `golangci-lint` is available, run:
+
+    golangci-lint run ./...
+
 # Repository rules
 
 Before running validation, inspect:

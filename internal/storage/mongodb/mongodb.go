@@ -10,6 +10,7 @@ import (
 	"go.uber.org/fx"
 
 	"github.com/madman/goshort/internal/config"
+	domainstats "github.com/madman/goshort/internal/domain/stats"
 	"github.com/madman/goshort/internal/resilience"
 )
 
@@ -72,12 +73,18 @@ func NewCircuitBreaker(cfg *config.Config, logger *slog.Logger) *resilience.Circ
 	})
 }
 
-// Module provides MongoDB client, database, and circuit breaker dependencies for uber.fx.
+// NewStatsRepositoryAdapter provides domainstats.Repository using MongoDB.
+func NewStatsRepositoryAdapter(db *mongo.Database, cb *resilience.CircuitBreaker, logger *slog.Logger) domainstats.Repository {
+	return NewStatsRepository(db, cb, logger)
+}
+
+// Module provides MongoDB client, database, circuit breaker, and repositories for uber.fx.
 var Module = fx.Module("mongodb",
 	fx.Provide(
 		NewClient,
 		NewDatabase,
 		NewCircuitBreaker,
 		NewRepository,
+		NewStatsRepositoryAdapter,
 	),
 )

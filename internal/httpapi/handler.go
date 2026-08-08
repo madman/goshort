@@ -8,25 +8,40 @@ import (
 	"strings"
 	"time"
 
+	"go.uber.org/fx"
+
 	"github.com/madman/goshort/internal/config"
+	domainstats "github.com/madman/goshort/internal/domain/stats"
 	domainurl "github.com/madman/goshort/internal/domain/url"
 	api "github.com/madman/goshort/internal/httpapi/gen"
 	urlservice "github.com/madman/goshort/internal/service/url"
 )
 
+// ServerHandlerParams encapsulates dependencies for constructing ServerHandler using fx.In.
+type ServerHandlerParams struct {
+	fx.In
+
+	Service urlservice.Service
+	Stats   domainstats.Collector `optional:"true"`
+	Cfg     *config.Config
+	Logger  *slog.Logger
+}
+
 // ServerHandler implements the ogen-generated api.Handler interface for HTTP endpoints.
 type ServerHandler struct {
 	service urlservice.Service
+	stats   domainstats.Collector
 	cfg     *config.Config
 	logger  *slog.Logger
 }
 
 // NewServerHandler creates a new instance of ServerHandler.
-func NewServerHandler(service urlservice.Service, cfg *config.Config, logger *slog.Logger) api.Handler {
+func NewServerHandler(params ServerHandlerParams) api.Handler {
 	return &ServerHandler{
-		service: service,
-		cfg:     cfg,
-		logger:  logger,
+		service: params.Service,
+		stats:   params.Stats,
+		cfg:     params.Cfg,
+		logger:  params.Logger,
 	}
 }
 
@@ -162,6 +177,10 @@ func (h *ServerHandler) RedirectURL(ctx context.Context, params api.RedirectURLP
 				Message: "an internal error occurred",
 			},
 		}, nil
+	}
+
+	if h.stats != nil {
+		h.stats.RecordClick(u.Code, time.Now().UTC())
 	}
 
 	return &api.RedirectURLFound{

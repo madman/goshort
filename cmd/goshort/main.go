@@ -13,7 +13,9 @@ import (
 	localcache "github.com/madman/goshort/internal/cache/local"
 	rediscache "github.com/madman/goshort/internal/cache/redis"
 	"github.com/madman/goshort/internal/config"
+	domainstats "github.com/madman/goshort/internal/domain/stats"
 	"github.com/madman/goshort/internal/httpapi"
+	statsservice "github.com/madman/goshort/internal/service/stats"
 	urlservice "github.com/madman/goshort/internal/service/url"
 	"github.com/madman/goshort/internal/storage/mongodb"
 	"github.com/madman/goshort/internal/telemetry"
@@ -34,11 +36,12 @@ func NewLogger() *slog.Logger {
 type MainParams struct {
 	fx.In
 
-	Srv    *http.Server
-	DB     *mongo.Database
-	RCache rediscache.Cache
-	Tp     trace.TracerProvider
-	Mp     metric.MeterProvider
+	Srv       *http.Server
+	DB        *mongo.Database
+	RCache    rediscache.Cache
+	Collector domainstats.Collector
+	Tp        trace.TracerProvider
+	Mp        metric.MeterProvider
 }
 
 func main() {
@@ -50,9 +53,10 @@ func main() {
 		rediscache.Module,
 		mongodb.Module,
 		urlservice.Module,
+		statsservice.Module,
 		httpapi.Module,
 		fx.Invoke(func(params MainParams) {
-			// Invoking Srv, DB, RCache, Tp, and Mp guarantees that HTTPServer, MongoDB, Redis, and Telemetry lifecycle hooks are registered and initialized.
+			// Invoking Srv, DB, RCache, Collector, Tp, and Mp guarantees that HTTPServer, MongoDB, Redis, Stats, and Telemetry lifecycle hooks are registered and initialized.
 			_ = params
 		}),
 	)

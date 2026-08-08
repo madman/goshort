@@ -48,7 +48,7 @@ func TestServerHandler_GetLiveness(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	cfg := &config.Config{BaseURL: "http://localhost:8080"}
 	svc := &mockService{}
-	handler := httpapi.NewServerHandler(svc, cfg, logger)
+	handler := httpapi.NewServerHandler(httpapi.ServerHandlerParams{Service: svc, Cfg: cfg, Logger: logger})
 
 	resp, err := handler.GetLiveness(context.Background())
 	if err != nil {
@@ -64,7 +64,7 @@ func TestServerHandler_GetReadiness(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	cfg := &config.Config{BaseURL: "http://localhost:8080"}
 	svc := &mockService{}
-	handler := httpapi.NewServerHandler(svc, cfg, logger)
+	handler := httpapi.NewServerHandler(httpapi.ServerHandlerParams{Service: svc, Cfg: cfg, Logger: logger})
 
 	resp, err := handler.GetReadiness(context.Background())
 	if err != nil {
@@ -85,7 +85,7 @@ func TestServerHandler_CreateURL_Success(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	cfg := &config.Config{BaseURL: "http://localhost:8080"}
 	svc := &mockService{}
-	handler := httpapi.NewServerHandler(svc, cfg, logger)
+	handler := httpapi.NewServerHandler(httpapi.ServerHandlerParams{Service: svc, Cfg: cfg, Logger: logger})
 
 	targetURL, err := url.Parse("https://example.com/long/path")
 	if err != nil {
@@ -125,7 +125,7 @@ func TestServerHandler_CreateURL_InvalidURL(t *testing.T) {
 			return nil, domainurl.ErrInvalidURL
 		},
 	}
-	handler := httpapi.NewServerHandler(svc, cfg, logger)
+	handler := httpapi.NewServerHandler(httpapi.ServerHandlerParams{Service: svc, Cfg: cfg, Logger: logger})
 
 	targetURL, _ := url.Parse("ftp://example.com")
 	req := &api.CreateURLRequest{URL: *targetURL}
@@ -152,7 +152,7 @@ func TestServerHandler_CreateURL_DatabaseUnavailable(t *testing.T) {
 			return nil, domainurl.ErrDatabaseUnavailable
 		},
 	}
-	handler := httpapi.NewServerHandler(svc, cfg, logger)
+	handler := httpapi.NewServerHandler(httpapi.ServerHandlerParams{Service: svc, Cfg: cfg, Logger: logger})
 
 	targetURL, _ := url.Parse("https://example.com")
 	req := &api.CreateURLRequest{URL: *targetURL}
@@ -183,7 +183,7 @@ func TestServerHandler_RedirectURL_Success(t *testing.T) {
 			}, nil
 		},
 	}
-	handler := httpapi.NewServerHandler(svc, cfg, logger)
+	handler := httpapi.NewServerHandler(httpapi.ServerHandlerParams{Service: svc, Cfg: cfg, Logger: logger})
 
 	params := api.RedirectURLParams{Code: "aZ4m81Qx"}
 	resp, err := handler.RedirectURL(context.Background(), params)
@@ -214,7 +214,7 @@ func TestServerHandler_RedirectURL_NotFound(t *testing.T) {
 			return nil, domainurl.ErrURLNotFound
 		},
 	}
-	handler := httpapi.NewServerHandler(svc, cfg, logger)
+	handler := httpapi.NewServerHandler(httpapi.ServerHandlerParams{Service: svc, Cfg: cfg, Logger: logger})
 
 	params := api.RedirectURLParams{Code: "aZ4m81Qx"}
 	resp, err := handler.RedirectURL(context.Background(), params)
@@ -239,7 +239,7 @@ func TestServerHandler_RedirectURL_Expired(t *testing.T) {
 			return nil, domainurl.ErrURLExpired
 		},
 	}
-	handler := httpapi.NewServerHandler(svc, cfg, logger)
+	handler := httpapi.NewServerHandler(httpapi.ServerHandlerParams{Service: svc, Cfg: cfg, Logger: logger})
 
 	params := api.RedirectURLParams{Code: "aZ4m81Qx"}
 	resp, err := handler.RedirectURL(context.Background(), params)
@@ -264,7 +264,7 @@ func TestServerHandler_RedirectURL_Blocked(t *testing.T) {
 			return nil, domainurl.ErrURLBlocked
 		},
 	}
-	handler := httpapi.NewServerHandler(svc, cfg, logger)
+	handler := httpapi.NewServerHandler(httpapi.ServerHandlerParams{Service: svc, Cfg: cfg, Logger: logger})
 
 	params := api.RedirectURLParams{Code: "aZ4m81Qx"}
 	resp, err := handler.RedirectURL(context.Background(), params)
@@ -289,7 +289,7 @@ func TestServerHandler_RedirectURL_DatabaseUnavailable(t *testing.T) {
 			return nil, domainurl.ErrDatabaseUnavailable
 		},
 	}
-	handler := httpapi.NewServerHandler(svc, cfg, logger)
+	handler := httpapi.NewServerHandler(httpapi.ServerHandlerParams{Service: svc, Cfg: cfg, Logger: logger})
 
 	params := api.RedirectURLParams{Code: "aZ4m81Qx"}
 	resp, err := handler.RedirectURL(context.Background(), params)

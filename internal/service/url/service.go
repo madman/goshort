@@ -13,6 +13,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	localcache "github.com/madman/goshort/internal/cache/local"
+	rediscache "github.com/madman/goshort/internal/cache/redis"
 	"github.com/madman/goshort/internal/config"
 	domainurl "github.com/madman/goshort/internal/domain/url"
 	"github.com/madman/goshort/internal/shortcode"
@@ -30,20 +31,22 @@ type Service interface {
 type URLService struct {
 	repo        domainurl.Repository
 	generator   shortcode.Generator
-	cache       localcache.Cache
+	localCache  localcache.Cache
+	redisCache  rediscache.Cache
 	cfg         *config.Config
 	logger      *slog.Logger
 	singleGroup singleflight.Group
 }
 
 // NewService creates a new URLService instance.
-func NewService(repo domainurl.Repository, cache localcache.Cache, cfg *config.Config, logger *slog.Logger) Service {
+func NewService(repo domainurl.Repository, localCache localcache.Cache, redisCache rediscache.Cache, cfg *config.Config, logger *slog.Logger) Service {
 	return &URLService{
-		repo:      repo,
-		generator: shortcode.NewRandomGenerator(shortcode.DefaultLength),
-		cache:     cache,
-		cfg:       cfg,
-		logger:    logger,
+		repo:       repo,
+		generator:  shortcode.NewRandomGenerator(shortcode.DefaultLength),
+		localCache: localCache,
+		redisCache: redisCache,
+		cfg:        cfg,
+		logger:     logger,
 	}
 }
 
@@ -83,16 +86,25 @@ func (s *URLService) CreateURL(ctx context.Context, targetURL string, expiresAt 
 				slog.Int("attempt", attempt),
 			)
 
-			// Prime local cache on creation
-			ttl := s.cfg.LocalCacheTTL
+			// Prime Redis shared cache (L2) and local cache (L1) on creation
+			redisTTL := s.cfg.RedisCacheTTL
+			localTTL := s.cfg.LocalCacheTTL
+
 			if expiresAt != nil {
 				remaining := expiresAt.Sub(now)
-				if remaining < ttl {
-					ttl = remaining
+				if remaining < redisTTL {
+					redisTTL = remaining
+				}
+				if remaining < localTTL {
+					localTTL = remaining
 				}
 			}
-			if ttl > 0 {
-				s.cache.Set(code, createdURL, nil, ttl)
+
+			if redisTTL > 0 {
+				_ = s.redisCache.Set(ctx, code, createdURL, nil, redisTTL)
+			}
+			if localTTL > 0 {
+				s.localCache.Set(code, createdURL, nil, localTTL)
 			}
 
 			return createdURL, nil
@@ -114,9 +126,10 @@ func (s *URLService) CreateURL(ctx context.Context, targetURL string, expiresAt 
 	return nil, fmt.Errorf("%w: max retries reached (%v)", domainurl.ErrCodeCollision, lastErr)
 }
 
-// GetURL retrieves a shortened URL by its short code, checking local cache first.
+// GetURL retrieves a shortened URL by its short code, checking local cache (L1) and Redis cache (L2) first.
 func (s *URLService) GetURL(ctx context.Context, code string) (*domainurl.URL, error) {
-	if cachedURL, cachedErr, hit := s.cache.Get(code); hit {
+	// L1 Local Cache check
+	if cachedURL, cachedErr, hit := s.localCache.Get(code); hit {
 		if cachedErr != nil {
 			s.logger.DebugContext(ctx, "local cache negative hit", slog.String("code", code), slog.Any("error", cachedErr))
 			return nil, cachedErr
@@ -126,27 +139,62 @@ func (s *URLService) GetURL(ctx context.Context, code string) (*domainurl.URL, e
 		return s.verifyURLStatus(ctx, code, cachedURL)
 	}
 
+	// L2 Redis Shared Cache check
+	if sharedURL, sharedErr, hit := s.redisCache.Get(ctx, code); hit {
+		if sharedErr != nil {
+			s.logger.DebugContext(ctx, "redis cache negative hit", slog.String("code", code), slog.Any("error", sharedErr))
+			s.localCache.Set(code, nil, sharedErr, s.cfg.NegativeCacheTTL)
+			return nil, sharedErr
+		}
+
+		s.logger.DebugContext(ctx, "redis cache positive hit", slog.String("code", code), slog.String("target_url", sharedURL.TargetURL))
+
+		// Populate L1 Local Cache on L2 hit
+		now := time.Now().UTC()
+		localTTL := s.cfg.LocalCacheTTL
+		if sharedURL.ExpiresAt != nil {
+			rem := sharedURL.ExpiresAt.Sub(now)
+			if rem < localTTL {
+				localTTL = rem
+			}
+		}
+		if localTTL > 0 {
+			s.localCache.Set(code, sharedURL, nil, localTTL)
+		}
+
+		return s.verifyURLStatus(ctx, code, sharedURL)
+	}
+
 	// Cache miss: use singleflight to coalesce concurrent database queries for the same short code.
 	v, err, _ := s.singleGroup.Do(code, func() (interface{}, error) {
 		u, repoErr := s.repo.GetByCode(ctx, code)
 		if repoErr != nil {
 			if errors.Is(repoErr, domainurl.ErrURLNotFound) {
-				s.cache.Set(code, nil, domainurl.ErrURLNotFound, s.cfg.NegativeCacheTTL)
+				_ = s.redisCache.Set(ctx, code, nil, domainurl.ErrURLNotFound, s.cfg.RedisNegativeCacheTTL)
+				s.localCache.Set(code, nil, domainurl.ErrURLNotFound, s.cfg.NegativeCacheTTL)
 			}
 			return nil, repoErr
 		}
 
 		now := time.Now().UTC()
-		ttl := s.cfg.LocalCacheTTL
+		redisTTL := s.cfg.RedisCacheTTL
+		localTTL := s.cfg.LocalCacheTTL
+
 		if u.ExpiresAt != nil {
 			remaining := u.ExpiresAt.Sub(now)
-			if remaining < ttl {
-				ttl = remaining
+			if remaining < redisTTL {
+				redisTTL = remaining
+			}
+			if remaining < localTTL {
+				localTTL = remaining
 			}
 		}
 
-		if ttl > 0 {
-			s.cache.Set(code, u, nil, ttl)
+		if redisTTL > 0 {
+			_ = s.redisCache.Set(ctx, code, u, nil, redisTTL)
+		}
+		if localTTL > 0 {
+			s.localCache.Set(code, u, nil, localTTL)
 		}
 
 		return u, nil

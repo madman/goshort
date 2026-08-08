@@ -35,6 +35,24 @@ type Config struct {
 	LocalCacheTTL time.Duration
 	// NegativeCacheTTL specifies the Time-To-Live duration for non-existent code entries (negative cache).
 	NegativeCacheTTL time.Duration
+	// RedisAddr specifies the Redis server host:port address (e.g., "localhost:6379").
+	RedisAddr string
+	// RedisPassword specifies the Redis server password.
+	RedisPassword string
+	// RedisDB specifies the Redis database index (e.g., 0).
+	RedisDB int
+	// RedisCacheTTL specifies the default Time-To-Live duration for positive cache entries in Redis.
+	RedisCacheTTL time.Duration
+	// RedisNegativeCacheTTL specifies the Time-To-Live duration for negative cache entries in Redis.
+	RedisNegativeCacheTTL time.Duration
+	// RedisTimeout specifies execution timeout for individual Redis operations.
+	RedisTimeout time.Duration
+	// RedisCBMaxFailures specifies the consecutive failures threshold before opening Redis Circuit Breaker.
+	RedisCBMaxFailures uint32
+	// RedisCBResetTimeout specifies duration to wait before attempting recovery (Half-Open state) for Redis Circuit Breaker.
+	RedisCBResetTimeout time.Duration
+	// RedisJitterPercent specifies the max ratio (0.0 - 0.5) of random jitter added to Redis TTLs.
+	RedisJitterPercent float64
 }
 
 // LoadConfig loads configuration settings from environment variables.
@@ -127,6 +145,57 @@ func LoadConfig() *Config {
 		}
 	}
 
+	redisAddr := os.Getenv("REDIS_ADDR")
+	if redisAddr == "" {
+		redisAddr = "localhost:6379"
+	}
+
+	redisPassword := os.Getenv("REDIS_PASSWORD")
+
+	redisDB := 0
+	if dbStr := os.Getenv("REDIS_DB"); dbStr != "" {
+		if parsed, err := parseUint64(dbStr); err == nil {
+			redisDB = int(parsed)
+		}
+	}
+
+	redisCacheTTL := 15 * time.Minute
+	if redisTTLStr := os.Getenv("REDIS_CACHE_TTL"); redisTTLStr != "" {
+		if parsed, err := time.ParseDuration(redisTTLStr); err == nil && parsed > 0 {
+			redisCacheTTL = parsed
+		}
+	}
+
+	redisNegativeCacheTTL := 15 * time.Second
+	if redisNegTTLStr := os.Getenv("REDIS_NEGATIVE_CACHE_TTL"); redisNegTTLStr != "" {
+		if parsed, err := time.ParseDuration(redisNegTTLStr); err == nil && parsed > 0 {
+			redisNegativeCacheTTL = parsed
+		}
+	}
+
+	redisTimeout := 50 * time.Millisecond
+	if redisTimeoutStr := os.Getenv("REDIS_TIMEOUT"); redisTimeoutStr != "" {
+		if parsed, err := time.ParseDuration(redisTimeoutStr); err == nil && parsed > 0 {
+			redisTimeout = parsed
+		}
+	}
+
+	redisCBMaxFailures := uint32(3)
+	if redisCBFailStr := os.Getenv("REDIS_CB_MAX_FAILURES"); redisCBFailStr != "" {
+		if parsed, err := parseUint32(redisCBFailStr); err == nil && parsed > 0 {
+			redisCBMaxFailures = parsed
+		}
+	}
+
+	redisCBResetTimeout := 5 * time.Second
+	if redisCBResetTimeoutStr := os.Getenv("REDIS_CB_RESET_TIMEOUT"); redisCBResetTimeoutStr != "" {
+		if parsed, err := time.ParseDuration(redisCBResetTimeoutStr); err == nil && parsed > 0 {
+			redisCBResetTimeout = parsed
+		}
+	}
+
+	redisJitterPercent := 0.10
+
 	return &Config{
 		Port:                        port,
 		BaseURL:                     baseURL,
@@ -141,6 +210,15 @@ func LoadConfig() *Config {
 		LocalCacheMaxItems:          localCacheMaxItems,
 		LocalCacheTTL:               localCacheTTL,
 		NegativeCacheTTL:            negativeCacheTTL,
+		RedisAddr:                   redisAddr,
+		RedisPassword:               redisPassword,
+		RedisDB:                     redisDB,
+		RedisCacheTTL:               redisCacheTTL,
+		RedisNegativeCacheTTL:       redisNegativeCacheTTL,
+		RedisTimeout:                redisTimeout,
+		RedisCBMaxFailures:          redisCBMaxFailures,
+		RedisCBResetTimeout:         redisCBResetTimeout,
+		RedisJitterPercent:          redisJitterPercent,
 	}
 }
 

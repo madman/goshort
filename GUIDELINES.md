@@ -36,11 +36,11 @@
      - Standardized structured logs via `log/slog` (with fields like `request_id`, `service`, `operation`, `duration`, `error`).
 
 6. **Quality Assurance & Verification**
-   - **Unit Tests**: Write fast unit tests for domain and business logic without external dependencies (`go test -race ./...` or `make test`).
-   - **Integration Tests**: Place infrastructure integration tests in `*_integration_test.go` files with the `//go:build integration` tag and name functions with the `*Integration` suffix (e.g. `TestMongoDBLifecycleIntegration`).
+   - **Unit Tests**: Write fast unit tests for domain and business logic without opening network sockets or using database/cache drivers (`go test -race ./...` or `make test`).
+   - **Integration Tests**: Any tests that open network sockets or interact with external database/cache drivers (including `go-redis`, `miniredis`, `mongo-driver`, `kafka`, etc.) MUST be classified as Integration Tests, placed in files with `//go:build integration` build tags, and named with the `*Integration` suffix or placed under integration build tags. Integration tests MUST NOT run together with standard unit tests; they require explicit `-tags=integration`.
    - **Test Execution**:
-     - `make test` / `make test-unit`: Executes fast unit tests without compiling integration test files.
-     - `make test-integration`: Executes integration tests matching `-run Integration` (`go test -race -tags=integration -run Integration ./...`).
+     - `make test` / `make test-unit`: Executes fast unit tests without compiling or running socket/driver integration test files.
+     - `make test-integration`: Executes integration tests matching `-run Integration` or integration build tags (`go test -race -tags=integration ./...`).
      - `make test-all`: Executes all unit and integration tests (`go test -race -tags=integration ./...`).
    - Verify code with `go test -race` and `go vet`.
 

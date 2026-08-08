@@ -9,6 +9,7 @@ import (
 	"go.uber.org/fx"
 
 	localcache "github.com/madman/goshort/internal/cache/local"
+	rediscache "github.com/madman/goshort/internal/cache/redis"
 	"github.com/madman/goshort/internal/config"
 	"github.com/madman/goshort/internal/httpapi"
 	urlservice "github.com/madman/goshort/internal/service/url"
@@ -31,11 +32,12 @@ func main() {
 		fx.Provide(NewLogger),
 		config.Module,
 		localcache.Module,
+		rediscache.Module,
 		mongodb.Module,
 		urlservice.Module,
 		httpapi.Module,
-		fx.Invoke(func(srv *http.Server, db *mongo.Database) {
-			// Invoking srv and db guarantees that NewHTTPServer and MongoDB client lifecycle hooks are registered and initialized.
+		fx.Invoke(func(srv *http.Server, db *mongo.Database, rCache rediscache.Cache) {
+			// Invoking srv, db, and rCache guarantees that HTTPServer, MongoDB, and Redis client lifecycle hooks are registered and initialized.
 		}),
 	)
 

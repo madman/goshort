@@ -33,9 +33,9 @@
   - Use `log/slog` for structured logging with fields like `timestamp`, `level`, `service`, `request_id`, `operation`, `duration`, and `error`. Avoid logging sensitive parameters or excessive PII.
 
 ## 6. Testing & Quality Standards
-- Write unit tests for domain logic, Base62 encoding, collisions, and validation.
+- Write unit tests for domain logic, Base62 encoding, collisions, and validation without opening network sockets or database/cache driver connections.
+- Any tests opening sockets or using driver clients (MongoDB, Redis, Kafka, Postgres, miniredis) MUST be classified as Integration Tests, protected by `//go:build integration` tags, and run only when `-tags=integration` is specified.
 - Run tests with race detection (`go test -race`) and use `go vet`.
-- Integration testing for external services (MongoDB, Redis, Kafka, Postgres).
 
 ## 7. Small & Controlled Incremental Steps
 - Work in small, isolated, controlled iterations matching the phased roadmap (MVP -> Caching -> Statistics -> Reliability -> Observability -> Performance).

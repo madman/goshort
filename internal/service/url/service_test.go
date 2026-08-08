@@ -10,9 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
+
 	localcache "github.com/madman/goshort/internal/cache/local"
+	rediscache "github.com/madman/goshort/internal/cache/redis"
 	"github.com/madman/goshort/internal/config"
 	domainurl "github.com/madman/goshort/internal/domain/url"
+	"github.com/madman/goshort/internal/resilience"
 	urlservice "github.com/madman/goshort/internal/service/url"
 )
 
@@ -35,16 +40,40 @@ func (m *mockRepo) GetByCode(ctx context.Context, code string) (*domainurl.URL, 
 	return nil, domainurl.ErrURLNotFound
 }
 
-func newTestService(repo domainurl.Repository) (urlservice.Service, localcache.Cache) {
+func newTestService(t *testing.T, repo domainurl.Repository) (urlservice.Service, localcache.Cache, rediscache.Cache, *miniredis.Miniredis) {
+	mr := miniredis.RunT(t)
+
+	client := redis.NewClient(&redis.Options{
+		Addr: mr.Addr(),
+	})
+	t.Cleanup(func() {
+		client.Close()
+	})
+
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	cfg := &config.Config{
-		LocalCacheMaxItems: 100,
-		LocalCacheTTL:      1 * time.Minute,
-		NegativeCacheTTL:   1 * time.Minute,
+		LocalCacheMaxItems:    100,
+		LocalCacheTTL:         1 * time.Minute,
+		NegativeCacheTTL:      1 * time.Minute,
+		RedisCacheTTL:         15 * time.Minute,
+		RedisNegativeCacheTTL: 15 * time.Second,
+		RedisTimeout:          100 * time.Millisecond,
+		RedisCBMaxFailures:    3,
+		RedisCBResetTimeout:   5 * time.Second,
+		RedisJitterPercent:    0.10,
 	}
-	cache := localcache.NewCache(cfg)
-	svc := urlservice.NewService(repo, cache, cfg, logger)
-	return svc, cache
+
+	cb := resilience.NewCircuitBreaker(resilience.Config{
+		Name:        "test-redis-cb",
+		MaxFailures: cfg.RedisCBMaxFailures,
+		Logger:      logger,
+	})
+
+	rCache := rediscache.NewCache(client, cb, cfg, logger)
+	lCache := localcache.NewCache(cfg)
+
+	svc := urlservice.NewService(repo, lCache, rCache, cfg, logger)
+	return svc, lCache, rCache, mr
 }
 
 func TestURLService_CreateURL_Success(t *testing.T) {
@@ -60,7 +89,7 @@ func TestURLService_CreateURL_Success(t *testing.T) {
 		},
 	}
 
-	svc, _ := newTestService(repo)
+	svc, _, rCache, _ := newTestService(t, repo)
 	res, err := svc.CreateURL(context.Background(), "https://example.com/test", nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -73,11 +102,20 @@ func TestURLService_CreateURL_Success(t *testing.T) {
 	if len(res.Code) != 8 {
 		t.Errorf("expected code length 8, got %d", len(res.Code))
 	}
+
+	// Verify Redis shared cache is primed on creation
+	uRedis, _, hit := rCache.Get(context.Background(), res.Code)
+	if !hit {
+		t.Errorf("expected Redis cache to be primed on URL creation")
+	}
+	if uRedis != nil && uRedis.TargetURL != "https://example.com/test" {
+		t.Errorf("expected primed target URL https://example.com/test, got %s", uRedis.TargetURL)
+	}
 }
 
 func TestURLService_CreateURL_InvalidScheme(t *testing.T) {
 	repo := &mockRepo{}
-	svc, _ := newTestService(repo)
+	svc, _, _, _ := newTestService(t, repo)
 
 	invalidURLs := []string{
 		"ftp://example.com",
@@ -110,7 +148,7 @@ func TestURLService_CreateURL_CollisionRetrySuccess(t *testing.T) {
 		},
 	}
 
-	svc, _ := newTestService(repo)
+	svc, _, _, _ := newTestService(t, repo)
 	res, err := svc.CreateURL(context.Background(), "https://example.com/retry", nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -131,7 +169,7 @@ func TestURLService_CreateURL_MaxCollisionsExceeded(t *testing.T) {
 		},
 	}
 
-	svc, _ := newTestService(repo)
+	svc, _, _, _ := newTestService(t, repo)
 	_, err := svc.CreateURL(context.Background(), "https://example.com/always-collide", nil)
 	if err == nil {
 		t.Fatalf("expected error when max retries exceeded, got nil")
@@ -142,7 +180,7 @@ func TestURLService_CreateURL_MaxCollisionsExceeded(t *testing.T) {
 	}
 }
 
-func TestURLService_GetURL_Success(t *testing.T) {
+func TestURLService_GetURL_Success_L1_L2_DB(t *testing.T) {
 	repoCalls := 0
 	repo := &mockRepo{
 		getByCodeFunc: func(ctx context.Context, code string) (*domainurl.URL, error) {
@@ -156,8 +194,11 @@ func TestURLService_GetURL_Success(t *testing.T) {
 		},
 	}
 
-	svc, cache := newTestService(repo)
-	u, err := svc.GetURL(context.Background(), "aZ4m81Qx")
+	svc, lCache, rCache, _ := newTestService(t, repo)
+	code := "aZ4m81Qx"
+
+	// 1st request: Misses L1 and L2 -> Queries DB (repoCalls = 1), primes L1 and L2
+	u, err := svc.GetURL(context.Background(), code)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -168,8 +209,8 @@ func TestURLService_GetURL_Success(t *testing.T) {
 		t.Errorf("expected 1 repo call, got %d", repoCalls)
 	}
 
-	// Second request should hit local cache
-	u2, err2 := svc.GetURL(context.Background(), "aZ4m81Qx")
+	// 2nd request: Hits L1 (repoCalls remains 1)
+	u2, err2 := svc.GetURL(context.Background(), code)
 	if err2 != nil {
 		t.Fatalf("unexpected error on second call: %v", err2)
 	}
@@ -177,12 +218,34 @@ func TestURLService_GetURL_Success(t *testing.T) {
 		t.Errorf("expected cached target URL, got %s", u2.TargetURL)
 	}
 	if repoCalls != 1 {
-		t.Errorf("expected repo calls to remain 1 on cache hit, got %d", repoCalls)
+		t.Errorf("expected repo calls to remain 1 on L1 hit, got %d", repoCalls)
 	}
 
-	metrics := cache.Metrics()
-	if metrics.Hits != 1 {
-		t.Errorf("expected 1 cache hit, got %d", metrics.Hits)
+	// Flush L1 local cache to simulate L1 miss, forcing L2 (Redis) check
+	lCache.Delete(code)
+
+	// 3rd request: Misses L1 -> Hits L2 (repoCalls remains 1), re-primes L1
+	u3, err3 := svc.GetURL(context.Background(), code)
+	if err3 != nil {
+		t.Fatalf("unexpected error on L2 hit call: %v", err3)
+	}
+	if u3.TargetURL != "https://example.com/target" {
+		t.Errorf("expected cached target URL from L2, got %s", u3.TargetURL)
+	}
+	if repoCalls != 1 {
+		t.Errorf("expected repo calls to remain 1 on L2 hit, got %d", repoCalls)
+	}
+
+	// Verify L1 is re-primed after L2 hit
+	lMetrics := lCache.Metrics()
+	if lMetrics.Hits != 1 {
+		t.Errorf("expected 1 local cache hit, got %d", lMetrics.Hits)
+	}
+
+	// Verify Redis hit
+	uRedis, _, rHit := rCache.Get(context.Background(), code)
+	if !rHit || uRedis == nil {
+		t.Errorf("expected positive L2 hit in Redis")
 	}
 }
 
@@ -195,7 +258,7 @@ func TestURLService_GetURL_NegativeCaching(t *testing.T) {
 		},
 	}
 
-	svc, cache := newTestService(repo)
+	svc, lCache, _, _ := newTestService(t, repo)
 	_, err := svc.GetURL(context.Background(), "notexist")
 	if !errors.Is(err, domainurl.ErrURLNotFound) {
 		t.Errorf("expected ErrURLNotFound, got %v", err)
@@ -213,7 +276,7 @@ func TestURLService_GetURL_NegativeCaching(t *testing.T) {
 		t.Errorf("expected repo calls to remain 1 for negative cache hit, got %d", repoCalls)
 	}
 
-	metrics := cache.Metrics()
+	metrics := lCache.Metrics()
 	if metrics.NegativeHits != 1 {
 		t.Errorf("expected 1 negative hit, got %d", metrics.NegativeHits)
 	}
@@ -228,7 +291,7 @@ func TestURLService_GetURL_DatabaseErrorNotCached(t *testing.T) {
 		},
 	}
 
-	svc, _ := newTestService(repo)
+	svc, _, _, _ := newTestService(t, repo)
 	_, err := svc.GetURL(context.Background(), "dbdown11")
 	if !errors.Is(err, domainurl.ErrDatabaseUnavailable) {
 		t.Errorf("expected ErrDatabaseUnavailable, got %v", err)
@@ -241,6 +304,39 @@ func TestURLService_GetURL_DatabaseErrorNotCached(t *testing.T) {
 	}
 	if repoCalls != 2 {
 		t.Errorf("expected 2 repo calls because DB errors are not cached, got %d", repoCalls)
+	}
+}
+
+func TestURLService_GetURL_DegradedMode_DBUnavailableWithCacheHit(t *testing.T) {
+	repoCalls := 0
+	repo := &mockRepo{
+		getByCodeFunc: func(ctx context.Context, code string) (*domainurl.URL, error) {
+			repoCalls++
+			return nil, domainurl.ErrDatabaseUnavailable
+		},
+	}
+
+	svc, _, rCache, _ := newTestService(t, repo)
+	code := "degraded1"
+
+	// Pre-populate L2 Redis cache
+	u := &domainurl.URL{
+		Code:      code,
+		TargetURL: "https://example.com/degraded",
+		Status:    domainurl.StatusActive,
+	}
+	_ = rCache.Set(context.Background(), code, u, nil, 10*time.Minute)
+
+	// Even though DB returns ErrDatabaseUnavailable, L2 hit provides graceful degradation with 200 OK / redirect URL!
+	gotURL, err := svc.GetURL(context.Background(), code)
+	if err != nil {
+		t.Fatalf("expected successful redirect URL during DB outage via cache hit, got %v", err)
+	}
+	if gotURL.TargetURL != "https://example.com/degraded" {
+		t.Errorf("expected target URL https://example.com/degraded, got %s", gotURL.TargetURL)
+	}
+	if repoCalls != 0 {
+		t.Errorf("expected 0 DB calls when served from L2 cache, got %d", repoCalls)
 	}
 }
 
@@ -258,7 +354,7 @@ func TestURLService_GetURL_Singleflight(t *testing.T) {
 		},
 	}
 
-	svc, _ := newTestService(repo)
+	svc, _, _, _ := newTestService(t, repo)
 	var wg sync.WaitGroup
 	concurrentReqs := 10
 
@@ -296,7 +392,7 @@ func TestURLService_GetURL_Expired(t *testing.T) {
 		},
 	}
 
-	svc, _ := newTestService(repo)
+	svc, _, _, _ := newTestService(t, repo)
 	_, err := svc.GetURL(context.Background(), "expired1")
 	if !errors.Is(err, domainurl.ErrURLExpired) {
 		t.Errorf("expected ErrURLExpired, got %v", err)
@@ -314,7 +410,7 @@ func TestURLService_GetURL_Blocked(t *testing.T) {
 		},
 	}
 
-	svc, _ := newTestService(repo)
+	svc, _, _, _ := newTestService(t, repo)
 	_, err := svc.GetURL(context.Background(), "blocked1")
 	if !errors.Is(err, domainurl.ErrURLBlocked) {
 		t.Errorf("expected ErrURLBlocked, got %v", err)

@@ -63,10 +63,10 @@ func NewCircuitBreaker(cfg *config.Config, logger *slog.Logger) *resilience.Circ
 
 // Module provides Redis client, cmdable, circuit breaker, and cache dependencies for uber.fx.
 var Module = fx.Module("rediscache",
+	fx.Provide(NewCircuitBreaker, fx.Private),
 	fx.Provide(
 		NewClient,
 		NewCmdable,
-		NewCircuitBreaker,
 		NewCache,
 	),
 )

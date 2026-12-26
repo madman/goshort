@@ -80,10 +80,10 @@ func NewStatsRepositoryAdapter(db *mongo.Database, cb *resilience.CircuitBreaker
 
 // Module provides MongoDB client, database, circuit breaker, and repositories for uber.fx.
 var Module = fx.Module("mongodb",
+	fx.Provide(NewCircuitBreaker, fx.Private),
 	fx.Provide(
 		NewClient,
 		NewDatabase,
-		NewCircuitBreaker,
 		NewRepository,
 		NewStatsRepositoryAdapter,
 	),

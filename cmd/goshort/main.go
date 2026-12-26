@@ -44,8 +44,8 @@ type MainParams struct {
 	Mp        metric.MeterProvider
 }
 
-func main() {
-	app := fx.New(
+func appOptions() []fx.Option {
+	return []fx.Option{
 		fx.Provide(NewLogger),
 		config.Module,
 		telemetry.Module,
@@ -59,7 +59,10 @@ func main() {
 			// Invoking Srv, DB, RCache, Collector, Tp, and Mp guarantees that HTTPServer, MongoDB, Redis, Stats, and Telemetry lifecycle hooks are registered and initialized.
 			_ = params
 		}),
-	)
+	}
+}
 
+func main() {
+	app := fx.New(appOptions()...)
 	app.Run()
 }
